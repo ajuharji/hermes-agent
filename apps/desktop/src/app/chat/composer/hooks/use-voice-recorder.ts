@@ -43,10 +43,7 @@ export function useVoiceRecorder({
 
   useEffect(() => () => clearTimers(), [])
 
-  const stop = async () => {
-    clearTimers()
-    const result = await handle.stop()
-
+  const transcribeRecording = async (result: Awaited<ReturnType<typeof handle.stop>>) => {
     if (!result) {
       setVoiceStatus('idle')
 
@@ -77,6 +74,11 @@ export function useVoiceRecorder({
     }
   }
 
+  const stop = async () => {
+    clearTimers()
+    await transcribeRecording(await handle.stop())
+  }
+
   const start = async () => {
     if (!onTranscribeAudio) {
       notify({ kind: 'warning', title: voiceCopy.unavailable, message: voiceCopy.transcriptionUnavailable })
@@ -85,7 +87,13 @@ export function useVoiceRecorder({
     }
 
     try {
-      await handle.start({ onError: error => notifyError(error, voiceCopy.recordingFailed) })
+      await handle.start({
+        onError: error => notifyError(error, voiceCopy.recordingFailed),
+        onUnexpectedStop: result => {
+          clearTimers()
+          void transcribeRecording(result)
+        }
+      })
       startedAtRef.current = Date.now()
       setElapsedSeconds(0)
       setVoiceStatus('recording')

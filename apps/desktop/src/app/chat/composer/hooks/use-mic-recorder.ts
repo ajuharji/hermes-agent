@@ -6,6 +6,7 @@ export interface MicRecorderOptions {
   onLevel?: (level: number) => void
   onError?: (error: Error) => void
   onSilence?: () => void
+  onUnexpectedStop?: (recording: MicRecording | null) => void
   silenceLevel?: number
   silenceMs?: number
   idleSilenceMs?: number
@@ -213,13 +214,14 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     silenceStartedAtRef.current = null
     startedAtRef.current = Date.now()
 
-    recorder.ondataavailable = event => {
-      if (event.data.size > 0) {
-        chunksRef.current.push(event.data)
-      }
-    }
+    let finalized = false
 
-    recorder.onstop = () => {
+    const finalizeRecording = (): MicRecording | null => {
+      if (finalized) {
+        return null
+      }
+
+      finalized = true
       const chunks = chunksRef.current
       const recordingType = recorder.mimeType || mimeType || 'audio/webm'
       const durationMs = Date.now() - startedAtRef.current
@@ -228,32 +230,56 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       chunksRef.current = []
       cleanup()
 
+      if (!chunks.length) {
+        return null
+      }
+
+      return {
+        audio: new Blob(chunks, { type: recordingType }),
+        durationMs,
+        heardSpeech
+      }
+    }
+
+    recorder.ondataavailable = event => {
+      if (event.data.size > 0) {
+        chunksRef.current.push(event.data)
+      }
+    }
+
+    recorder.onstop = () => {
       const resolver = stopResolverRef.current
       stopResolverRef.current = null
+      const recording = finalizeRecording()
 
-      if (!chunks.length) {
-        resolver?.(null)
+      if (resolver) {
+        resolver(recording)
 
         return
       }
 
-      resolver?.({
-        audio: new Blob(chunks, { type: recordingType }),
-        durationMs,
-        heardSpeech
-      })
+      options.onUnexpectedStop?.(recording)
     }
 
     recorder.onerror = event => {
       const error = micError((event as Event & { error?: unknown }).error, copy)
       const resolver = stopResolverRef.current
       stopResolverRef.current = null
-      cleanup()
+      const recording = finalizeRecording()
       options.onError?.(error)
-      resolver?.(null)
+
+      if (resolver) {
+        resolver(recording)
+      } else {
+        options.onUnexpectedStop?.(recording)
+      }
     }
 
-    recorder.start()
+    // Ask MediaRecorder to flush a chunk every second. Long recordings then
+    // remain recoverable if Chromium or the OS ends capture before our Stop
+    // button/recording cap does, instead of keeping the whole clip in one
+    // fragile in-memory chunk until `stop()`.
+    recorder.start(1_000)
     setRecording(true)
     startMeter(stream, options)
   }
